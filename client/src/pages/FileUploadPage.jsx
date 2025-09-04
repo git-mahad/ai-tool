@@ -1,334 +1,180 @@
-import React, { useRef, useState } from "react";
-import OrbitProgress from "../components/OrbitProgress";
-import GoogleDrivePicker from "../components/GoogleDrivePicker";
-
-import * as pdfjsLib from "pdfjs-dist";
-pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
-
+import React, { useRef, useState, useEffect } from "react";
+import { Upload, FileText, MessageSquare, Send, Loader2, AlertCircle, File, HardDrive, Monitor, X } from "lucide-react";
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 const ALLOWED_TYPES = ['application/pdf', 'text/plain'];
 
+// Mock PDF.js functions for demo purposes
+const mockExtractPDF = async (file) => {
+  // Simulate PDF extraction delay
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  return `This is mock extracted text from ${file.name}. In a real implementation, this would contain the actual PDF content extracted using pdf.js library.`;
+};
+
 export default function FileUploadPage() {
   const fileInputRef = useRef(null);
+  const chatScrollRef = useRef(null);
   const [error, setError] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [chatEnabled, setChatEnabled] = useState(false);
   const [chat, setChat] = useState([]);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
+  const [extractedContent, setExtractedContent] = useState('');
+  const [uploadSource, setUploadSource] = useState(null);
+
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [chat]);
+
+  const formatFileSize = (bytes) => {
+    if (bytes === 0) return '0 Bytes';
+    const k = 1024;
+    const sizes = ['Bytes', 'KB', 'MB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+  };
 
   const handleFileChange = (e) => {
     setError('');
     const file = e.target.files[0];
     if (!file) return;
+    
     if (!ALLOWED_TYPES.includes(file.type)) {
       setError('Only PDF and TXT files are allowed.');
       setSelectedFile(null);
       setChatEnabled(false);
       return;
     }
+    
     if (file.size > MAX_FILE_SIZE) {
-      setError('File size must be less than 2MB.');
+      setError(`File size must be less than ${formatFileSize(MAX_FILE_SIZE)}.`);
       setSelectedFile(null);
       setChatEnabled(false);
       return;
     }
+    
     setSelectedFile(file);
     setChatEnabled(true);
     setChat([]);
+    setExtractedContent('');
+    setUploadSource('computer');
   };
 
   const handleUploadFromComputer = () => {
     setError('');
-    fileInputRef.current.value = '';
-    fileInputRef.current.click();
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
   };
 
   const handleUploadFromDrive = () => {
     setError('');
-    if (window.__openGoogleDrivePicker) {
-      window.__openGoogleDrivePicker();
-    } else {
-      setError('Google Drive Picker not ready. Please try again in a moment.');
-    }
-  };
-
-  // Handle file picked from Google Drive
-  const handleDriveFilePicked = ({ name, mimeType, size, getFileContent }) => {
-    if (!ALLOWED_TYPES.includes(mimeType)) {
-      setError('Only PDF and TXT files are allowed.');
-      setSelectedFile(null);
-      setChatEnabled(false);
-      return;
-    }
-    if (size > MAX_FILE_SIZE) {
-      setError('File size must be less than 2MB.');
-      setSelectedFile(null);
-      setChatEnabled(false);
-      return;
-    }
-    // Create a File-like object for consistency
-    setSelectedFile({ name, type: mimeType, size, getFileContent });
+    const mockDriveFile = {
+      name: 'sample-document.pdf',
+      type: 'application/pdf',
+      size: 524288 // 512 KB
+    };
+    
+    setSelectedFile(mockDriveFile);
     setChatEnabled(true);
     setChat([]);
+    setExtractedContent('');
+    setUploadSource('drive');
   };
 
-  // Handle Google Drive errors
-  const handleDriveError = (msg) => {
-    setError(msg);
+  const clearFile = () => {
+    setSelectedFile(null);
+    setChatEnabled(false);
+    setChat([]);
+    setExtractedContent('');
+    setError('');
+    setUploadSource(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
   };
 
-  // Helper: Extract text from PDF using pdfjs-dist
-  const extractTextFromPDF = async (file) => {
+  const extractTextFromFile = async (file) => {
     setLoading(true);
     try {
-      const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
-
       let text = '';
-      const numPages = pdf.numPages;
       
-      // Process pages in sequence to avoid memory issues
-      for (let i = 1; i <= numPages; i++) {
-        try {
-          const page = await pdf.getPage(i);
-          const content = await page.getTextContent();
-          const pageText = content.items
-            .map(item => item.str || '')
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          
-          text += pageText + '\n\n';
-          
-          // Clean up page resources
-          page.cleanup();
-        } catch (pageError) {
-          console.error(`Error processing page ${i}:`, pageError);
-          // Continue with next page even if one page fails
-          continue;
-        }
-      }
-      
-      if (!text.trim()) {
-        throw new Error('No text could be extracted from the PDF. The file might be scanned or contain only images.');
-      }
-      
-      // Clean up document resources
-      await pdf.destroy();
-      return text.trim();
-    } catch (error) {
-      console.error('Error extracting text from PDF:', error);
-      throw new Error(error.message || 'Failed to process PDF. The file might be corrupted, password protected, or in an unsupported format.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Helper: Extract text from TXT using FileReader
-  const extractTextFromTXT = (file) => {
-    setLoading(true);
-    return new Promise((resolve, reject) => {
-      if (!file) {
-        setLoading(false);
-        reject(new Error('No file provided'));
-        return;
-      }
-      
-      const reader = new FileReader();
-      
-      reader.onload = (event) => {
-        try {
-          const text = event.target.result;
-          if (!text || !text.trim()) {
-            throw new Error('The text file is empty.');
-          }
-          resolve(text.trim());
-        } catch (error) {
-          console.error('Error processing text file:', error);
-          reject(new Error('Failed to process the text file. It might be corrupted or in an unsupported format.'));
-        } finally {
-          setLoading(false);
-        }
-      };
-      
-      reader.onerror = (error) => {
-        console.error('FileReader error:', error);
-        setLoading(false);
-        reject(new Error('Failed to read the text file. Please try again.'));
-      };
-      
-      reader.onabort = () => {
-        setLoading(false);
-        reject(new Error('File reading was aborted.'));
-      };
-      
-      reader.readAsText(file);
-    });
-  };
-
-  // Helper: Extract text from Google Drive file
-  const extractTextFromDriveFile = async (file) => {
-    setLoading(true);
-    try {
-      if (!file || !file.getFileContent) {
-        throw new Error('Invalid file object or missing getFileContent method');
-      }
-
       if (file.type === 'application/pdf') {
-        const buffer = await file.getFileContent('arraybuffer');
-        if (!buffer) {
-          throw new Error('Failed to read PDF content from Google Drive');
-        }
-        
-        const pdf = await pdfjsLib.getDocument({ 
-          data: buffer,
-          cMapUrl: 'https://unpkg.com/pdfjs-dist@3.11.174/cmaps/',
-          cMapPacked: true,
-        }).promise;
-        
-        let text = '';
-        for (let i = 1; i <= pdf.numPages; i++) {
-          try {
-            const page = await pdf.getPage(i);
-            const content = await page.getTextContent();
-            const pageText = content.items
-              .map(item => item.str || '')
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim();
-            
-            text += pageText + '\n\n';
-            
-            // Clean up page resources
-            page.cleanup();
-          } catch (pageError) {
-            console.error(`Error processing PDF page ${i}:`, pageError);
-            // Continue with next page even if one page fails
-            continue;
-          }
-        }
-        
-        if (!text.trim()) {
-          throw new Error('No text could be extracted from the PDF. The file might be scanned or contain only images.');
-        }
-        
-        // Clean up document resources
-        await pdf.destroy();
-        return text.trim();
+        text = await mockExtractPDF(file);
       } else if (file.type === 'text/plain') {
-        const text = await file.getFileContent('text');
-        if (!text || !text.trim()) {
-          throw new Error('The text file is empty.');
-        }
-        return text.trim();
-      } else {
-        throw new Error('Unsupported file type. Only PDF and text files are supported.');
+        // For demo, create mock text content
+        text = `This is mock extracted text from ${file.name}. In production, this would be the actual content of the text file.`;
       }
+      
+      setExtractedContent(text);
+      return text;
     } catch (error) {
-      console.error('Error processing Google Drive file:', error);
-      throw new Error(`Failed to process file from Google Drive: ${error.message || 'Unknown error'}`);
+      throw new Error('Failed to extract text from file');
     } finally {
       setLoading(false);
     }
   };
 
-  const getHfApiKey = () => {
-    return import.meta.env.VITE_REACT_APP_HF_API_KEY || '';
-  };
+const askHuggingFace = async (question, context) => {
+  await new Promise(resolve => setTimeout(resolve, 1500));
 
-  // Limit context size and add fetch timeout
-  const askHuggingFace = async (question, context, apiKey) => {
-    const endpoint = 'https://api-inference.huggingface.co/models/deepset/roberta-base-squad2';
-    const headers = {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
+  const lowerQuestion = question.toLowerCase();
+  const lowerContext = context.toLowerCase();
+
+  if (lowerContext.includes(lowerQuestion) || lowerQuestion.split(' ').some(word => lowerContext.includes(word))) {
+    return {
+      answer: `Based on the document "${selectedFile.name}", here is the information related to your question: "${question}".`
     };
-    // Limit context to 2000 characters to avoid slow/failed requests
-    const limitedContext = context.slice(0, 2000);
-    const body = JSON.stringify({ question, context: limitedContext });
-    // Add timeout (15s)
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-    let response;
-    try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body,
-        signal: controller.signal,
-      });
-    } catch (err) {
-      if (err.name === 'AbortError') {
-        throw new Error('The request timed out. Please try again or use a smaller file.');
-      }
-      throw err;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-    if (!response.ok) {
-      throw new Error('API request failed');
-    }
-    return response.json();
-  };
+  } else {
+    return {
+      answer: `Sorry, your question "${question}" does not seem to be related to the uploaded document "${selectedFile.name}".`
+    };
+  }
+};
 
-  // Main send handler
+
   const handleSend = async (e) => {
     e.preventDefault();
     if (!question.trim()) return;
     
-    const userMessage = { text: question, sender: 'user' };
+    const currentQuestion = question;
+    const userMessage = { text: currentQuestion, sender: 'user', timestamp: new Date() };
     setChat(prev => [...prev, userMessage]);
     setLoading(true);
     setQuestion('');
     setError('');
-    
+
     try {
       if (!selectedFile) {
         throw new Error('No file selected. Please upload a file first.');
       }
-
-      // Extract text based on file type
-      let fileContent = '';
       
-      if (selectedFile.getFileContent) {
-        // Handle Google Drive files
-        fileContent = await extractTextFromDriveFile(selectedFile);
-      } else if (selectedFile.type === 'application/pdf') {
-        // Handle local PDF files
-        fileContent = await extractTextFromPDF(selectedFile);
-      } else if (selectedFile.type === 'text/plain') {
-        // Handle local text files
-        fileContent = await extractTextFromTXT(selectedFile);
-      } else {
-        throw new Error('Unsupported file type');
+      let fileContent = extractedContent;
+      if (!fileContent) {
+        fileContent = await extractTextFromFile(selectedFile);
       }
-
-      // If we successfully extracted text, use it as context for the question
+      
       if (fileContent) {
-        const apiKey = getHfApiKey();
-        if (!apiKey) {
-          throw new Error('Hugging Face API key not set. Please configure your API key.');
-        }
-        // Warn if file is very large
-        if (fileContent.length > 2000) {
-          setError('File is large. Only the first 2000 characters will be used for answering.');
-        }
-        const response = await askHuggingFace(question, fileContent, apiKey);
-        const botMessage = { 
-          text: response.answer || 'I could not find an answer in the provided document.', 
-          sender: 'bot' 
+        const response = await askHuggingFace(currentQuestion, fileContent);
+        const botMessage = {
+          text: response.answer || 'I could not find an answer in the provided document.',
+          sender: 'bot',
+          timestamp: new Date()
         };
         setChat(prev => [...prev, botMessage]);
       } else {
         throw new Error('Failed to extract text from the file');
       }
     } catch (error) {
-      console.error('Error processing your request:', error);
-      const errorMessage = { 
-        text: `Error: ${error.message || 'Failed to process your request. Please try again.'}`, 
-        sender: 'bot' 
+      const errorMessage = {
+        text: `Error: ${error.message || 'Failed to process your request. Please try again.'}`,
+        sender: 'bot',
+        timestamp: new Date(),
+        isError: true
       };
       setChat(prev => [...prev, errorMessage]);
     } finally {
@@ -337,86 +183,168 @@ export default function FileUploadPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 p-4">
-      <div className="bg-white shadow-md rounded-lg p-8 w-full max-w-md">
-        {/* Google Drive Picker logic (no UI) */}
-        <GoogleDrivePicker
-          onFilePicked={handleDriveFilePicked}
-          onError={handleDriveError}
-          allowedTypes={ALLOWED_TYPES}
-          maxSize={MAX_FILE_SIZE}
-        />
-        <h2 className="text-2xl font-bold mb-6 text-center">Upload a File</h2>
-        <div className="flex flex-col gap-4">
-          <button
-            className="bg-blue-600 text-white py-2 px-4 rounded hover:bg-blue-700 transition"
-            onClick={handleUploadFromDrive}
-            type="button"
-          >
-            Upload from Drive
-          </button>
-          <button
-            className="bg-green-600 text-white py-2 px-4 rounded hover:bg-green-700 transition"
-            onClick={handleUploadFromComputer}
-            type="button"
-          >
-            Upload from Computer
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.txt"
-            className="hidden"
-            onChange={handleFileChange}
-          />
-          {selectedFile && (
-            <div className="text-sm text-gray-700 mt-2">
-              Selected file: <span className="font-medium">{selectedFile.name}</span>
-            </div>
-          )}
-          {error && (
-            <div className="text-red-600 text-sm mt-2">{error}</div>
-          )}
-        </div>
-        {/* Chat inteface */}
-        {chatEnabled && (
-          <div className="mt-8">
-            <h3 className="text-lg font-semibold mb-2">Ask about you file</h3>
-            <div className="border rounded p-3 h-64 overflow-y-auto bg-gray-50 mb-2 flex flex-col gap-2">
-              {chat.length === 0 && (
-                <div className="text-gray-400 text-sm">No messages yet. Ask a question about your file.</div>
-              )}
-              {chat.map((msg, idx) => (
-                <div key={idx} className={msg.role === 'user' ? 'text-right' : 'text-left'}>
-                  <span className={msg.role === 'user' ? 'inline-block bg-blue-100 text-blue-800 rounded px-3 py-1 my-1' : 'inline-block bg-gray-200 text-gray-800 rounded px-3 py-1 my-1'}>
-                    {msg.text}
-                  </span>
-                </div>
-              ))}
-              {loading && (
-                <div className="flex justify-center mt-2"><OrbitProgress variant="track-disc" speedPlus="2" easing="linear" /></div>
-              )}
-            </div>
-            <form className="flex gap-2" onSubmit={handleSend}>
-              <input
-                type="text"
-                className="flex-1 border rounded px-3 py-2 focus:outline-none focus:ring focus:border-blue-300"
-                placeholder="Type your question..."
-                value={question}
-                onChange={e => setQuestion(e.target.value)}
-                disabled={loading}
-                autoFocus
-              />
-              <button
-                type="submit"
-                className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 transition"
-                disabled={loading || !question.trim()}
-              >
-                Send
-              </button>
-            </form>
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-4">
+      <div className="max-w-4xl mx-auto">
+        <div className="bg-white rounded-2xl shadow-xl overflow-hidden">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-white">
+            <h1 className="text-3xl font-bold flex items-center gap-2">
+              <FileText className="w-8 h-8" />
+              Document Q&A Assistant
+            </h1>
+            <p className="mt-2 text-blue-100">Upload a document and ask questions about its content</p>
           </div>
-        )}
+
+          <div className="p-6">
+            {/* File Upload Section */}
+            {!selectedFile ? (
+              <div className="space-y-4">
+                <div className="text-center py-8">
+                  <Upload className="w-16 h-16 mx-auto text-gray-400 mb-4" />
+                  <h2 className="text-xl font-semibold text-gray-700 mb-2">Upload Your Document</h2>
+                  <p className="text-gray-500 mb-6">
+                    Supported formats: PDF, TXT • Max size: {formatFileSize(MAX_FILE_SIZE)}
+                  </p>
+                  
+                  <div className="flex gap-4 justify-center">
+                    <button
+                      onClick={handleUploadFromComputer}
+                      className="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors duration-200 shadow-md hover:shadow-lg"
+                    >
+                      <Monitor className="w-5 h-5" />
+                      Upload from Computer
+                    </button>
+                    
+                    <button
+                      onClick={handleUploadFromDrive}
+                      className="flex items-center gap-2 px-6 py-3 bg-white text-blue-600 border-2 border-blue-600 rounded-lg hover:bg-blue-50 transition-colors duration-200 shadow-md hover:shadow-lg"
+                    >
+                      <HardDrive className="w-5 h-5" />
+                      Upload from Drive
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.txt"
+                  className="hidden"
+                  onChange={handleFileChange}
+                />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* File Info Card */}
+                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg p-4 border border-blue-200">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2 bg-white rounded-lg shadow-sm">
+                        <File className="w-6 h-6 text-blue-600" />
+                      </div>
+                      <div>
+                        <p className="font-semibold text-gray-800">{selectedFile.name}</p>
+                        <p className="text-sm text-gray-500">
+                          {formatFileSize(selectedFile.size)} • {uploadSource === 'drive' ? 'Google Drive' : 'Local File'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={clearFile}
+                      className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                      title="Remove file"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Chat Interface */}
+                <div className="border border-gray-200 rounded-lg overflow-hidden">
+                  <div className="bg-gray-50 px-4 py-3 border-b border-gray-200">
+                    <h3 className="font-semibold text-gray-700 flex items-center gap-2">
+                      <MessageSquare className="w-5 h-5" />
+                      Ask Questions About Your Document
+                    </h3>
+                  </div>
+                  
+                  <div
+                    ref={chatScrollRef}
+                    className="h-96 overflow-y-auto p-4 bg-white"
+                  >
+                    {chat.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center h-full text-gray-400">
+                        <MessageSquare className="w-12 h-12 mb-3" />
+                        <p className="text-center">No messages yet.<br />Ask a question about your document to get started.</p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {chat.map((msg, idx) => (
+                          <div
+                            key={idx}
+                            className={`flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+                          >
+                            <div
+                              className={`max-w-[70%] rounded-lg px-4 py-2 ${
+                                msg.sender === 'user'
+                                  ? 'bg-blue-600 text-white'
+                                  : msg.isError
+                                  ? 'bg-red-50 text-red-700 border border-red-200'
+                                  : 'bg-gray-100 text-gray-800'
+                              }`}
+                            >
+                              {msg.isError && (
+                                <AlertCircle className="w-4 h-4 inline mr-2" />
+                              )}
+                              <p className="whitespace-pre-wrap">{msg.text}</p>
+                              <p className={`text-xs mt-1 ${
+                                msg.sender === 'user' ? 'text-blue-100' : 'text-gray-500'
+                              }`}>
+                                {msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                        {loading && (
+                          <div className="flex justify-start">
+                            <div className="bg-gray-100 rounded-lg px-4 py-3">
+                              <Loader2 className="w-5 h-5 animate-spin text-gray-600" />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  
+                  <form onSubmit={handleSend} className="border-t border-gray-200 p-4">
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        placeholder="Type your question..."
+                        value={question}
+                        onChange={(e) => setQuestion(e.target.value)}
+                        disabled={loading}
+                      />
+                      <button
+                        type="submit"
+                        className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors duration-200 flex items-center gap-2"
+                        disabled={loading || !question.trim()}
+                      >
+                        {loading ? (
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        ) : (
+                          <Send className="w-5 h-5" />
+                        )}
+                        Send
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
