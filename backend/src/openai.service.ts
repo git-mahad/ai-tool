@@ -17,7 +17,7 @@ export class OpenAIService {
 
   constructor() {
     this.openai = new OpenAI({
-      apiKey: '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',
+      apiKey: process.env.OPENAI_API_KEY,
     });
   }
 
