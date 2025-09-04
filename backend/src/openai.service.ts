@@ -109,7 +109,7 @@ Answer:`;
       };
     } catch (error) {
       console.error('OpenAI API error:', error);
-      throw new Error('Failed to process question with OpenAI API');
+      throw new Error('Failed to process question with OpenAI API'); 
     }
   }
 }
