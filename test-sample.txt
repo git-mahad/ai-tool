@@ -1,0 +1,12 @@
+This is a sample text file for testing the AI Document Q&A Tool.
+
+The tool can extract text from PDF and TXT files and store them in a database.
+
+Key features:
+- PDF text extraction using pdfjs-dist
+- TXT file reading
+- File metadata storage (name, size, type, upload date)
+- Extracted text storage for Q&A functionality
+- Database storage with unique IDs
+
+You can ask questions about this content after uploading the file.

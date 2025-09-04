@@ -1,15 +1,35 @@
 import React, { useRef, useState, useEffect } from "react";
-import { Upload, FileText, MessageSquare, Send, Loader2, AlertCircle, File, HardDrive, Monitor, X } from "lucide-react";
+import OrbitProgress from "../components/OrbitProgress";
+import { Upload, FileText, MessageSquare, Send, Loader2, AlertCircle, File, Monitor, X } from "lucide-react";
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf';
 
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
-const ALLOWED_TYPES = ['application/pdf', 'text/plain'];
+const ALLOWED_TYPES = ['application/pdf', 'text/plain', 'application/octet-stream'];
 
-// Mock PDF.js functions for demo purposes
-const mockExtractPDF = async (file) => {
-  // Simulate PDF extraction delay
-  await new Promise(resolve => setTimeout(resolve, 1000));
-  return `This is mock extracted text from ${file.name}. In a real implementation, this would contain the actual PDF content extracted using pdf.js library.`;
+
+const extractPDFText = async (file) => {
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let text = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map(item => item.str).join(' ') + '\n';
+    }
+    return text.trim();
+  } catch (error) {
+    console.error('PDF extraction error:', error);
+    throw new Error(`Failed to extract text from PDF: ${error.message}`);
+  }
 };
+const getFileExtension = (name) => {
+  const idx = name.lastIndexOf('.');
+  return idx !== -1 ? name.slice(idx).toLowerCase() : '';
+};
+
+
 
 export default function FileUploadPage() {
   const fileInputRef = useRef(null);
@@ -21,7 +41,7 @@ export default function FileUploadPage() {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [extractedContent, setExtractedContent] = useState('');
-  const [uploadSource, setUploadSource] = useState(null);
+  const [storedFileId, setStoredFileId] = useState(null);
 
   useEffect(() => {
     if (chatScrollRef.current) {
@@ -41,26 +61,48 @@ export default function FileUploadPage() {
     setError('');
     const file = e.target.files[0];
     if (!file) return;
-    
-    if (!ALLOWED_TYPES.includes(file.type)) {
+
+    const ext = getFileExtension(file.name);
+    const isPdf = file.type === 'application/pdf' || ext === '.pdf';
+    const isTxt = file.type === 'text/plain' || ext === '.txt';
+
+    if (!(isPdf || isTxt)) {
       setError('Only PDF and TXT files are allowed.');
       setSelectedFile(null);
       setChatEnabled(false);
       return;
     }
-    
+
     if (file.size > MAX_FILE_SIZE) {
       setError(`File size must be less than ${formatFileSize(MAX_FILE_SIZE)}.`);
       setSelectedFile(null);
       setChatEnabled(false);
       return;
     }
-    
+
     setSelectedFile(file);
     setChatEnabled(true);
     setChat([]);
     setExtractedContent('');
-    setUploadSource('computer');
+
+    (async () => {
+      try {
+        const result = await uploadToServer(file);
+        if (result?.file?.id) {
+          setStoredFileId(result.file.id);
+        } else {
+          await extractTextFromFile(file);
+        }
+      } catch (err) {
+        try {
+          await extractTextFromFile(file);
+        } catch (innerErr) {
+          setError(innerErr.message || err.message || 'Failed to process the selected file.');
+          setChatEnabled(false);
+          setSelectedFile(null);
+        }
+      }
+    })();
   };
 
   const handleUploadFromComputer = () => {
@@ -71,19 +113,19 @@ export default function FileUploadPage() {
     }
   };
 
-  const handleUploadFromDrive = () => {
-    setError('');
-    const mockDriveFile = {
-      name: 'sample-document.pdf',
-      type: 'application/pdf',
-      size: 524288 // 512 KB
-    };
-    
-    setSelectedFile(mockDriveFile);
-    setChatEnabled(true);
-    setChat([]);
-    setExtractedContent('');
-    setUploadSource('drive');
+  const uploadToServer = async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    const response = await fetch('http://localhost:3001/files/upload', {
+      method: 'POST',
+      body: form
+    });
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => 'Upload failed');
+      throw new Error(errorText || 'Upload failed');
+    }
+    const result = await response.json();
+    return result;
   };
 
   const clearFile = () => {
@@ -91,10 +133,60 @@ export default function FileUploadPage() {
     setChatEnabled(false);
     setChat([]);
     setExtractedContent('');
+    setStoredFileId(null);
     setError('');
-    setUploadSource(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+  };
+
+  const fileToBase64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === 'string') {
+        const commaIndex = result.indexOf(',');
+        resolve(commaIndex  !== -1 ? result.slice(commaIndex + 1) : result);
+      } else {
+        reject(new Error('Failed to read file as base64'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read file as base64'));
+    reader.readAsDataURL(file);
+  });
+
+  const storeFileInDatabase = async (file, extractedText) => {
+    try {
+      console.log('Storing file in database:', file.name);
+      const fileBase64 = await fileToBase64(file);
+      const response = await fetch('http://localhost:3001/files/store', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          extractedText: extractedText,
+          fileBase64
+        })
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error('Server response:', errorText);
+        throw new Error(`Failed to store file in database: ${response.status}`);
+      }
+
+      const result = await response.json();
+      console.log('File stored successfully:', result);
+      setStoredFileId(result.file.id);
+      console.log('StoredFileId set to:', result.file.id);
+    } catch (error) {
+      console.error('Error storing file:', error);
+      setError(`Failed to store file: ${error.message}`);
+      throw error; // Re-throw to prevent Q&A from working without stored file
     }
   };
 
@@ -102,45 +194,66 @@ export default function FileUploadPage() {
     setLoading(true);
     try {
       let text = '';
+      console.log('Extracting text from file:', file.name, 'Type:', file.type);
       
-      if (file.type === 'application/pdf') {
-        text = await mockExtractPDF(file);
-      } else if (file.type === 'text/plain') {
-        // For demo, create mock text content
-        text = `This is mock extracted text from ${file.name}. In production, this would be the actual content of the text file.`;
+      const ext = getFileExtension(file.name);
+      if (file.type === 'application/pdf' || ext === '.pdf') {
+        text = await extractPDFText(file);
+      } else if (file.type === 'text/plain' || ext === '.txt') {
+        text = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Failed to read text file.'));
+          reader.readAsText(file);
+        });
+      } else {
+        throw new Error(`Unsupported file type: ${file.type}`);
+      }
+      
+      console.log('Extracted text length:', text.length);
+      if (!text || text.trim().length === 0) {
+        throw new Error('No text content found in the file');
       }
       
       setExtractedContent(text);
+      
+      // Store the file data in the backend
+      await storeFileInDatabase(file, text);
+      
       return text;
     } catch (error) {
-      throw new Error('Failed to extract text from file');
+      console.error('Text extraction error:', error);
+      throw new Error(`Failed to extract text from file: ${error.message}`);
     } finally {
       setLoading(false);
     }
   };
 
-const askHuggingFace = async (question, context) => {
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  const askQuestion = async (question, fileId) => {
+    const response = await fetch('http://localhost:3001/files/ask', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        question: question,
+        fileId: fileId
+      })
+    });
 
-  const lowerQuestion = question.toLowerCase();
-  const lowerContext = context.toLowerCase();
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.message || 'Failed to get answer from server');
+    }
 
-  if (lowerContext.includes(lowerQuestion) || lowerQuestion.split(' ').some(word => lowerContext.includes(word))) {
-    return {
-      answer: `Based on the document "${selectedFile.name}", here is the information related to your question: "${question}".`
-    };
-  } else {
-    return {
-      answer: `Sorry, your question "${question}" does not seem to be related to the uploaded document "${selectedFile.name}".`
-    };
-  }
-};
-
+    const data = await response.json();
+    return data;
+  };
 
   const handleSend = async (e) => {
     e.preventDefault();
     if (!question.trim()) return;
-    
+
     const currentQuestion = question;
     const userMessage = { text: currentQuestion, sender: 'user', timestamp: new Date() };
     setChat(prev => [...prev, userMessage]);
@@ -149,26 +262,17 @@ const askHuggingFace = async (question, context) => {
     setError('');
 
     try {
-      if (!selectedFile) {
-        throw new Error('No file selected. Please upload a file first.');
+      if (!selectedFile || !storedFileId) {
+        throw new Error('No file selected or file not stored. Please upload a file first.');
       }
-      
-      let fileContent = extractedContent;
-      if (!fileContent) {
-        fileContent = await extractTextFromFile(selectedFile);
-      }
-      
-      if (fileContent) {
-        const response = await askHuggingFace(currentQuestion, fileContent);
-        const botMessage = {
-          text: response.answer || 'I could not find an answer in the provided document.',
-          sender: 'bot',
-          timestamp: new Date()
-        };
-        setChat(prev => [...prev, botMessage]);
-      } else {
-        throw new Error('Failed to extract text from the file');
-      }
+
+      const response = await askQuestion(currentQuestion, storedFileId);
+      const botMessage = {
+        text: response.answer || "I couldn't find that in the provided document.",
+        sender: 'bot',
+        timestamp: new Date()
+      };
+      setChat(prev => [...prev, botMessage]);
     } catch (error) {
       const errorMessage = {
         text: `Error: ${error.message || 'Failed to process your request. Please try again.'}`,
@@ -205,7 +309,7 @@ const askHuggingFace = async (question, context) => {
                   <p className="text-gray-500 mb-6">
                     Supported formats: PDF, TXT • Max size: {formatFileSize(MAX_FILE_SIZE)}
                   </p>
-                  
+
                   <div className="flex gap-4 justify-center">
                     <button
                       onClick={handleUploadFromComputer}
@@ -213,14 +317,6 @@ const askHuggingFace = async (question, context) => {
                     >
                       <Monitor className="w-5 h-5" />
                       Upload from Computer
-                    </button>
-                    
-                    <button
-                      onClick={handleUploadFromDrive}
-                      className="flex items-center gap-2 px-6 py-3 bg-white text-blue-600 border-2 border-blue-600 rounded-lg hover:bg-blue-50 transition-colors duration-200 shadow-md hover:shadow-lg"
-                    >
-                      <HardDrive className="w-5 h-5" />
-                      Upload from Drive
                     </button>
                   </div>
                 </div>
@@ -245,8 +341,13 @@ const askHuggingFace = async (question, context) => {
                       <div>
                         <p className="font-semibold text-gray-800">{selectedFile.name}</p>
                         <p className="text-sm text-gray-500">
-                          {formatFileSize(selectedFile.size)} • {uploadSource === 'drive' ? 'Google Drive' : 'Local File'}
+                          {formatFileSize(selectedFile.size)} • {selectedFile.type}
                         </p>
+                        {storedFileId && (
+                          <p className="text-xs text-green-600 mt-1">
+                            ✓ Stored in database (ID: {storedFileId.substring(0, 8)}...)
+                          </p>
+                        )}
                       </div>
                     </div>
                     <button
@@ -267,7 +368,7 @@ const askHuggingFace = async (question, context) => {
                       Ask Questions About Your Document
                     </h3>
                   </div>
-                  
+
                   <div
                     ref={chatScrollRef}
                     className="h-96 overflow-y-auto p-4 bg-white"
@@ -315,7 +416,7 @@ const askHuggingFace = async (question, context) => {
                       </div>
                     )}
                   </div>
-                  
+
                   <form onSubmit={handleSend} className="border-t border-gray-200 p-4">
                     <div className="flex gap-2">
                       <input
@@ -332,7 +433,7 @@ const askHuggingFace = async (question, context) => {
                         disabled={loading || !question.trim()}
                       >
                         {loading ? (
-                          <Loader2 className="w-5 h-5 animate-spin" />
+                          <OrbitProgress />
                         ) : (
                           <Send className="w-5 h-5" />
                         )}

@@ -1,6 +1,5 @@
 import React from 'react';
 
-// Simple OrbitProgress spinner for demonstration
 export default function OrbitProgress({ variant = 'track-disc', speedPlus = '2', easing = 'linear' }) {
   return (
     <div className="flex items-center justify-center min-h-[40px]">
